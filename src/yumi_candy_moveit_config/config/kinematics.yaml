@@ -1,0 +1,16 @@
+left_arm:
+  kinematics_solver: pick_ik/PickIkPlugin
+  kinematics_solver_timeout: 0.1
+  kinematics_solver_attempts: 3
+  mode: global
+  rotation_scale: 0.5
+  position_threshold: 0.0002
+  orientation_threshold: 0.001
+right_arm:
+  kinematics_solver: pick_ik/PickIkPlugin
+  kinematics_solver_timeout: 0.1
+  kinematics_solver_attempts: 3
+  mode: global
+  rotation_scale: 0.5
+  position_threshold: 0.0002
+  orientation_threshold: 0.001

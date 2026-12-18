@@ -1,118 +1,139 @@
-# amcl_eval: Task 2, AMCL part (ROS 2 Humble, TurtleBot3, Nav2)
+# YuMi Cotton Candy – dual-arm manipulation with ROS 2 Jazzy + MoveIt 2
 
-Covers slides 15–17 for the AMCL side:
-- Nav2 on a **predefined map**
-- **AMCL** configured with fixed, documented parameters
-- the **same Nav2 goals** in every trial (`config/goals.yaml`, shared with the EKF person)
-- all five **slide-17 metrics**, measured against Gazebo ground truth over **3 trials**
+Simulation of an **ABB YuMi (IRB 14000)** making and serving cotton candy with both arms, built with **ROS 2 Jazzy**, **MoveIt 2** and **ros2_control** (mock hardware). The scene uses dimensions of real commercial cotton candy machines (Bartscher B5000, Royal Catering RCZK-1030-W) to check whether the task is feasible before buying hardware.
 
-The reactive behaviour (stop/turn, re-plan) is another person's part. It runs on top of this same mission.
+![Offline preview, Bartscher B5000 scene](scene_preview_bartscher.png)
+*Offline render of the Bartscher B5000 scene. RViz shows the same scene during a run.*
 
-## Contents
+## What the robot does
 
-| File | Purpose |
+The arms work one after the other:
+
+```mermaid
+flowchart LR
+  A[Both arms: ready] --> B[Right: pick sugar cup]
+  B --> C[Right: pour over spinner head<br/>approach 60° from the side]
+  C --> D[Right: return cup, ready]
+  D --> E[Left: pick stick from holder]
+  E --> F[Left: above bowl, then straight<br/>down the stick axis]
+  F --> G[Left: wrist sweeps,<br/>floss sphere grows]
+  G --> H[Left: straight out, serve<br/>stick tilted 45° to customer]
+```
+
+| Real (MoveIt does it) | Simplified |
 |---|---|
-| `config/amcl_params.yaml` | AMCL block for the Nav2 params file, every value explained |
-| `config/goals.yaml` | The fixed mission: start pose, 4 goals, timeout, 20 s stationary hold |
-| `pose_logger` | Records estimate + covariance + Gazebo ground truth to CSV (AMCL **or** EKF) |
-| `send_goals` | Sends the mission through Nav2, logs success/time/recoveries per goal |
-| `analyze` | Computes the metrics, writes tables and 3 plots |
+| IK for both 7-DOF arms (pick_ik), collision-free planning (OMPL RRTConnect) | Sugar: a cup that tilts 120°, plus a marker for the stream |
+| Straight-line Cartesian moves for approach, lift and bowl entry/exit | Floss: a collision sphere on the stick that grows after every wrist sweep |
+| Attached objects (cup, stick, cotton candy) are collision-checked, including self-collisions | No granular or fibre physics, no heating or spinning model |
+| Trajectory execution through ros2_control (mock hardware, perfect tracking) | No dynamics, payload or tracking error |
 
-## 0. One-time setup
+## Packages
 
-```bash
-sudo apt install ros-humble-turtlebot3* ros-humble-navigation2 ros-humble-nav2-bringup \
-                 ros-humble-nav2-simple-commander ros-humble-gazebo-ros-pkgs
-echo 'export TURTLEBOT3_MODEL=burger' >> ~/.bashrc     # use the model your group agreed on
-mkdir -p ~/task2_ws/src && cp -r amcl_eval ~/task2_ws/src/
-cd ~/task2_ws && colcon build --packages-select amcl_eval && source install/setup.bash
-```
-
-## 1. Predefined map (once; skip if Person 1 already made it)
-
-Build the map **from the default spawn pose**. The analysis relies on map origin = spawn.
-
-```bash
-ros2 launch turtlebot3_gazebo turtlebot3_world.launch.py                     # terminal 1
-ros2 launch turtlebot3_cartographer cartographer.launch.py use_sim_time:=True # terminal 2
-ros2 run turtlebot3_teleop teleop_keyboard                                    # terminal 3, drive around
-ros2 run nav2_map_server map_saver_cli -f ~/task2_map                         # terminal 4, when done
-```
-
-## 2. Nav2 params with this AMCL block
-
-```bash
-cp $(ros2 pkg prefix turtlebot3_navigation2)/share/turtlebot3_navigation2/param/$TURTLEBOT3_MODEL.yaml \
-   ~/task2_nav2_params.yaml
-```
-Open `~/task2_nav2_params.yaml` and replace its whole `amcl:` block with the one in
-`config/amcl_params.yaml`. Keep everything else unchanged. The EKF person should use the
-**same file**, so only the localiser differs between the two runs.
-
-## 3. Check ground truth exists (do this first)
-
-```bash
-ros2 launch turtlebot3_gazebo turtlebot3_world.launch.py
-ros2 topic list | grep model_states        # must show /gazebo/model_states
-```
-If it's missing, the world file lacks the `gazebo_ros_state` plugin. Add this inside `<world>` of
-`turtlebot3_world.world` (copy the world into your own package rather than editing the system file):
-```xml
-<plugin name="gazebo_ros_state" filename="libgazebo_ros_state.so">
-  <ros><namespace>/gazebo</namespace></ros>
-  <update_rate>50.0</update_rate>
-</plugin>
-```
-
-## 4. One trial (repeat for trial 2 and 3)
-
-Restart Gazebo for every trial, so each one starts from identical conditions.
-
-```bash
-# T1: simulation
-ros2 launch turtlebot3_gazebo turtlebot3_world.launch.py
-# T2: Nav2 + AMCL on the saved map
-ros2 launch turtlebot3_navigation2 navigation2.launch.py use_sim_time:=True \
-     map:=$HOME/task2_map.yaml params_file:=$HOME/task2_nav2_params.yaml
-# T3: logger (start BEFORE the goals)
-ros2 run amcl_eval pose_logger --ros-args -p method:=amcl -p trial:=1 -p use_sim_time:=true
-# T4: mission
-ros2 run amcl_eval send_goals --ros-args -p method:=amcl -p trial:=1 -p use_sim_time:=true
-```
-When T4 prints `Done`, stop T3 with Ctrl+C. Files appear in `~/task2_results/`.
-
-Before trial 1, check the goals in RViz: the four stars must be in free space. If not, edit
-`config/goals.yaml` (use the "Publish Point" tool and `ros2 topic echo /clicked_point`) and rebuild.
-
-## 5. Results
-
-```bash
-ros2 run amcl_eval analyze                 # add --spawn X Y YAW if your robot spawns elsewhere
-```
-Output in `~/task2_results/`:
-- `metrics_per_trial.csv`, `metrics_summary.csv` (AMCL and EKF side by side, once both exist)
-- `pose_error.png`, `trajectories.png`, `pose_variance.png`
-
-| Slide-17 metric | Column(s) |
+| Package | Contents |
 |---|---|
-| Pose accuracy | `pos_rmse_cm`, `pos_max_cm`, `pos_final_cm`, `yaw_rmse_deg` |
-| Pose variance | `std_x_cm`, `std_y_cm`, `std_yaw_deg` (from covariance diagonal) |
-| Path deviation | `path_dev_mean_cm`, `path_dev_max_cm`, `path_len_diff_pct`, plus `trajectories.png` |
-| Stability | `still_jitter_mm`, `still_std_xy_cm` (while stationary at HOME) |
-| Goal success rate | `goal_success_rate_pct` (over 3 trials × 4 goals), `mean_goal_time_s` |
+| `yumi_description` | YuMi URDF and meshes ported from ROS 1 (Örebro University, BSD), ros2_control block with mock hardware, `world` frame = table top |
+| `yumi_candy_moveit_config` | SRDF (groups `left_arm`, `right_arm`, `left_gripper`, `right_gripper`, `both_arms`), collision matrix, pick_ik, OMPL, controllers, `demo.launch.py` |
+| `yumi_candy_task` | C++ task node `candy_task` (MoveGroupInterface), scene and task poses generated by `tools/gen_scene.py` |
 
-## For the EKF person
+## Install and build (Ubuntu 24.04, ROS 2 Jazzy)
 
-Same goals file, same params file (with AMCL replaced by `robot_localization` and a static `map → odom`), and:
 ```bash
-ros2 run amcl_eval pose_logger --ros-args -p method:=ekf -p trial:=1 -p use_sim_time:=true
-ros2 run amcl_eval send_goals  --ros-args -p method:=ekf -p trial:=1 -p use_sim_time:=true
+sudo apt install ros-jazzy-moveit ros-jazzy-ros2-control ros-jazzy-ros2-controllers \
+                 ros-jazzy-joint-state-publisher-gui ros-jazzy-xacro ros-jazzy-pick-ik
+mkdir -p ~/yumi_candy_ws && cd ~/yumi_candy_ws
+git clone https://github.com/Charan621k/yumi-cotton-candy.git .
+source /opt/ros/jazzy/setup.bash
+rosdep install --from-paths src --ignore-src -y
+colcon build --symlink-install
 ```
-`analyze` then compares both automatically.
 
-## Known limits
+Recommended once, so ROS discovery doesn't break when Wi-Fi reconnects:
+```bash
+echo 'export ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST' >> ~/.bashrc
+```
 
-- The frame alignment assumes map and odom start at the spawn pose. `analyze` warns if the error
-  at t = 0 is above 5 cm, which means `--spawn` or the initial pose is wrong.
-- The default goals are computed from the turtlebot3_world layout, not yet tested on your map. Verify them (step 4).
-- "Stability" uses the stretches where the robot is truly still (ground-truth speed < 1 cm/s for ≥ 3 s).
+## Run
+
+**Terminal 1** (start first): robot, controllers, MoveIt, RViz
+```bash
+source ~/yumi_candy_ws/install/setup.bash
+ros2 launch yumi_candy_moveit_config demo.launch.py
+```
+Wait for `You can start planning now!`.
+
+**Terminal 2**: the task
+```bash
+source ~/yumi_candy_ws/install/setup.bash
+ros2 launch yumi_candy_task candy_task.launch.py speed:=0.3
+# options: speed:=0..1  spin_sweeps:=6  pour_seconds:=2.5
+```
+
+Terminal 2 can be re-run any time. The node clears old objects, returns both arms to the ready pose, and only then builds the scene.
+
+Just the robot model with joint sliders (no MoveIt):
+```bash
+ros2 launch yumi_description view_robot.launch.py
+```
+
+## Choosing the machine
+
+All geometry (machine, bowl, cup, stick holder, stick, task poses) comes from `tools/gen_scene.py`:
+
+| Preset | Machine | Outer size | Bowl | Rim height | Status |
+|---|---|---|---|---|---|
+| `bartscher_b5000` (default) | Bartscher B5000 | 52 × 52 × 48 cm | Ø 50 cm | 0.48 m | Full run in MoveIt |
+| `royal_rczk1030` | Royal Catering RCZK-1030-W | 51.5 × 51.5 × 42 cm | Ø 52 cm | 0.42 m | Offline collision check passed |
+| `tabletop_small` | Small generic model | 36 × 36 × 18 cm | Ø 32 cm | 0.18 m | Full run in MoveIt |
+
+```bash
+sudo apt install python3-numpy python3-scipy
+cd ~/yumi_candy_ws/src/yumi_candy_task/tools
+python3 gen_scene.py --machine royal_rczk1030 --out ../include/yumi_candy_task/scene_generated.hpp
+# optional: --xc 0.47 (machine centre distance in m)  --stick 0.32 (stick length in m)
+cd ~/yumi_candy_ws && colcon build --packages-select yumi_candy_task
+```
+
+**Assumed values (not in any datasheet):** bowl depth 19 cm, spinner head Ø 10 cm × 10 cm high. Measure the real machine and edit `MACHINES` in `gen_scene.py`.
+
+World frame: table top is `z = 0`, the robot faces **+x**, the **left arm is on +y**. Commercial machines are centred 0.45 m in front of the robot; cup and stick holder sit beside the housing at y = ±0.33 m.
+
+## Findings
+
+- **The rim of a commercial machine (42–48 cm) is almost at YuMi's shoulder height (~52 cm above the table).** The arms work at the edge of their workspace.
+- **The right arm cannot pour straight forward over a commercial bowl.** Every IK solution folds the arm onto itself (link 2 against link 4). Approaching at **60° from the arm's own side** works.
+- **The lower Royal Catering machine gives more margin at the pour** (7/10 vs 4/10 valid IK samples). Raising YuMi 15–20 cm would help with any machine.
+
+## Problems solved along the way
+
+| Symptom | Cause | Fix |
+|---|---|---|
+| Goal poses near the workspace edge not found | KDL is weak for 7-DOF arms | IK solver **pick_ik** with tight tolerances (0.2 mm, 0.001 rad) |
+| Gripper could not close on the cup | Fingers touching a *world* object count as a collision | Attach the object first, then close (fingers are touch links) |
+| Next run blocked after a failed run | Objects re-added around the robot's leftover pose | Clear scene → ready pose → build scene |
+| `Unable to sample any valid states for goal tree` at the pour | Pose only reachable with self-colliding configurations | Pour pose yawed 60° toward the bowl centre |
+| Left elbow hit the bowl when serving | Hand-over point too close to the machine | Serve beside the machine, stick tilted 45° |
+| Stick could not be pulled out of its holder | 2.5 mm clearance vs. IK orientation tolerance | 20 mm holder tube, tighter IK tolerance |
+| Task node waits forever | MoveIt not running, or DDS discovery broken after a Wi-Fi change | Start Terminal 1 first; `ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST` |
+
+## Debugging
+
+```bash
+ros2 node list                         # /move_group, /controller_manager must be there
+ros2 control list_controllers          # all five must be active
+grep -iE "fail|error|unable|collision|contact|invalid|abort" $(ls -t ~/.ros/log/move_group_*.log | head -1) | tail -30
+tail -30 $(ls -t ~/.ros/log/candy_task_*.log | head -1)
+```
+
+## Limitations and next steps
+
+- Kinematically valid, not dynamically validated: mock hardware follows every command perfectly.
+- Planning is randomised (RRTConnect + 7-DOF redundancy), so paths differ between runs and an occasional run can fail.
+- Next: run the same task on the real YuMi through an ABB EGM/RWS interface, and replace the assumed machine dimensions with measured ones.
+
+## Credits
+
+- YuMi URDF and meshes: [OrebroUniversity/yumi](https://github.com/OrebroUniversity/yumi) (Robert Krug, Todor Stoyanov), BSD-3-Clause, see `src/yumi_description/LICENSE_ORIGINAL_BSD.txt`.
+- Built with ROS 2, MoveIt 2, ros2_control and pick_ik.
+- Developed with AI assistance (Claude).
+
+Author: Charan Kalyana Kumar, M.Eng. Robotics student, TH Deggendorf.
